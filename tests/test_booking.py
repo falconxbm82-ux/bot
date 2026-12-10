@@ -129,6 +129,19 @@ class BookingTests(unittest.TestCase):
         self.assertEqual(len(long.value), PLATE_MAX)
         self.assertIsNotNone(long.notice)
 
+    def test_chart_period_and_driver_scope(self):
+        from dockbot.bot.reports import load_report
+        from dockbot.models import StaffRole
+        from types import SimpleNamespace
+        self._book(TODAY, 10)
+        self._book(TOMORROW, 8)
+        self.assertEqual(load_report(ENGINE, 1, 1, "day", now=NOW).daily, {TODAY: 1})
+        self.assertEqual(sum(load_report(ENGINE, 1, 1, "week", now=NOW).daily.values()), 2)
+        self.assertFalse(load_report(ENGINE, 2, 1, "month", now=NOW).daily)
+        self.assertFalse(load_report(ENGINE, 1, 2, "month", now=NOW).daily)
+        with patch("dockbot.bot.reports.active_staff", return_value=SimpleNamespace(role=StaffRole.warehouse)):
+            self.assertEqual(sum(load_report(ENGINE, 2, 2, "month", now=NOW).statuses.values()), 2)
+
     def test_browsing_does_not_create_a_booking(self) -> None:
         dates = available_dates(ENGINE, now=NOW)
         self.assertIn(TODAY, dates)

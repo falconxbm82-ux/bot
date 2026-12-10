@@ -24,6 +24,9 @@ class _Session:
 
     async def __call__(self, bot, method, timeout=None):
         self.calls.append(method)
+        if method.__api_method__ == "sendMessage":
+            return Message(message_id=7, chat=Chat(id=method.chat_id, type="private"),
+                           date=datetime.now(timezone.utc), text=method.text).as_(bot)
         return True
 
     async def close(self) -> None:
@@ -55,6 +58,67 @@ class ButtonTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.bot.session.close()
         self.engine.dispose()
+
+    async def test_booking_edits_same_message_after_text_and_callback(self):
+        from unittest.mock import patch
+        await self._feed_text("Записаться", None, {})
+        data = await self.dp.storage.get_data(self._key())
+        self.assertEqual(data["window_id"], 7)
+        with patch("dockbot.bot.wizard.offered_cargos", return_value=[]):
+            await self._feed("bk:veh:heavy", state=BookFlow.vehicle, stored=data)
+        self.assertEqual([m.message_id for m in self.session.calls if m.__api_method__ == "editMessageText"], [7])
+        await self._feed_text("А123ВС178", BookFlow.plate, data)
+        self.assertEqual([m.message_id for m in self.session.calls if m.__api_method__ == "editMessageText"], [7])
+        self.assertFalse(any(m.__api_method__ == "sendMessage" for m in self.session.calls))
+        await self._feed("bk:veh:heavy", state=BookFlow.vehicle, stored={"window_id": 88})
+        self.assertTrue(any(getattr(m, "show_alert", False) for m in self.session.calls))
+        self.assertEqual(await self._state(), BookFlow.vehicle.state)
+
+    async def test_chart_failure_returns_counts_and_period_buttons(self):
+        from datetime import date
+        from unittest.mock import patch
+        from dockbot.services.charts import Report
+        day = date(2026, 12, 1)
+        report = Report(day, date(2026, 12, 2), {day: 2}, {"Завершено": 2}, "Мои заявки")
+        with patch("dockbot.bot.reports.load_report", return_value=report), patch(
+            "dockbot.bot.reports.chart_png", side_effect=OSError("font")
+        ):
+            await self._feed("chart:day")
+        result = next(m for m in self.session.calls if m.__api_method__ == "sendMessage")
+        self.assertIn("Всего заявок: 2", result.text)
+        self.assertEqual(len(result.reply_markup.inline_keyboard[0]), 3)
+
+    async def test_confirm_shows_card_and_preserves_pass(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from dockbot.booking import SlotChoice, Trip
+        from zoneinfo import ZoneInfo
+        start = datetime.now(timezone.utc) + timedelta(days=1)
+        slot = SlotChoice(1, "1", "Ворота 1", start, start + timedelta(hours=1))
+        trip = Trip(34, 1, "1", "Ворота 1", start, slot.end, "А123ВС178", "ГАЗ",
+                    "Иванов Иван", "Паллеты", BookingStatus.booked, "demo", "123456", 42, 42)
+        stored = dict(mode="create", gate_id=1, window_id=7, slot_ts=int(start.timestamp()),
+                      date=start.date().isoformat(), plate=trip.plate, make=trip.make,
+                      driver_name=trip.driver_name, cargo=trip.cargo_type, weight_kg=1000,
+                      places=2, doc_name="demo.jpg", doc_result="match")
+        zone = ZoneInfo("Europe/Moscow")
+        with patch("dockbot.bot.wizard._slot_choices", return_value=([slot], zone)), \
+             patch("dockbot.bot.wizard._phrase", return_value=""), \
+             patch("dockbot.bot.wizard.window_rules", return_value="Правила"), \
+             patch("dockbot.bot.wizard.load_zone", return_value=zone), \
+             patch("dockbot.bot.booking_card._warehouse_address", return_value="Склад"), \
+             patch("dockbot.bot.booking_card.queue_note", return_value=None), \
+             patch("dockbot.bot.wizard.create_booking", return_value=trip) as create:
+            stored["doc_file_id"] = "test-photo"
+            await self._feed("bk:doc:match", state=BookFlow.document_check, stored=stored)
+            summary = next(m for m in self.session.calls if m.__api_method__ == "editMessageText")
+            self.assertEqual(summary.message_id, 7)
+            self.assertIn("Проверьте запись", summary.text)
+            create.assert_not_called()
+            await self._feed("bk:ok", state=BookFlow.summary, stored=stored)
+            create.assert_called_once()
+            self.assertIsNone(await self._state())
+            self.assertEqual({m.photo.filename for m in self._photos()}, {"pass.png", "booking-34.png"})
 
     async def test_menu_restores_each_role_keyboard(self) -> None:
         cases = (

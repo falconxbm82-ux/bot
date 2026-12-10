@@ -56,18 +56,20 @@ def keyboard_for(role: StaffRole | None) -> ReplyKeyboardMarkup:
     if role is StaffRole.security:
         return _rows((SCAN, ENTER_PIN), (SHIFT_TODAY, HELP))
     if role is StaffRole.warehouse:
-        return _rows((MONITOR, WAITING), (ON_SITE, FINISHED), (HELP,))
+        return _rows((MONITOR, WAITING), (ON_SITE, FINISHED), ("Диаграммы",), (HELP,))
     if role is StaffRole.admin:
         return _rows(
             (GATES, SLOTS),
             (STAFF_LIST, SETTINGS),
             (DRIVERS, DAY_SUMMARY),
+            ("Диаграммы",),
             (HELP,),
         )
     return _rows(
         (BOOK, MY_BOOKINGS),
         (MY_PASS, CANCEL_TRIP),
         (MOVE_TRIP, STAFF_ENTRY),
+        ("Диаграммы",),
         (HELP,),
     )
 
@@ -87,6 +89,7 @@ def _commands(role: StaffRole | None) -> str:
     return (
         "Команды\n"
         "/start — открыть меню\n"
+        "/charts — диаграммы разгрузок\n"
         "/menu — вернуться в меню\n"
         "/help — показать справку\n"
         "/cancel — сбросить диалог\n"

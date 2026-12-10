@@ -11,6 +11,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 from sqlalchemy.engine import Engine
+from dockbot.bot.booking_card import deliver_card, described
 
 from dockbot.booking import (
     DAY_TAKEN,
@@ -40,7 +41,6 @@ from dockbot.booking import (
     slot_has_passed,
     offered_cargos,
     pair_booked_on,
-    queue_note,
     update_vehicle,
 )
 from dockbot.bot.driver import MY_BOOKINGS, driver_menu
@@ -128,10 +128,7 @@ async def show_my_pass(message: Message, engine: Engine) -> None:
     if len(trips) == 1:
         trip = trips[0]
         block = await asyncio.to_thread(change_block, engine, trip)
-        await message.answer(
-            await _described(engine, trip, zone, block),
-            reply_markup=card_markup(trip, block is None),
-        )
+        await deliver_card(message, engine, trip, zone, block, card_markup(trip, block is None))
         return
     await message.answer("Выберите бронь.", reply_markup=trips_markup(trips, zone, 0))
 
@@ -281,7 +278,7 @@ async def ask_cancel(query: CallbackQuery, engine: Engine) -> None:
         await reply(query, str(exc), driver_menu())
         return
     if block:
-        await reply(query, await _described(engine, trip, zone, block), card_markup(trip, False))
+        await reply(query, await described(engine, trip, zone, block), card_markup(trip, False))
         return
     date_text, clock = local_parts(trip.slot_start, trip.slot_end, zone)
     await reply(
@@ -342,7 +339,7 @@ async def start_move(query: CallbackQuery, state: FSMContext, engine: Engine) ->
         await reply(query, str(exc), driver_menu())
         return
     if block:
-        await reply(query, await _described(engine, trip, zone, block), card_markup(trip, False))
+        await reply(query, await described(engine, trip, zone, block), card_markup(trip, False))
         return
     await begin_move(query, state, engine, booking_id)
 
@@ -393,7 +390,9 @@ async def _show_card(query: CallbackQuery, engine: Engine, booking_id: int) -> N
     except SiteNotConfigured as exc:
         await reply(query, str(exc), driver_menu())
         return
-    await reply(query, await _described(engine, trip, zone, block), card_markup(trip, block is None))
+    await query.answer()
+    if isinstance(query.message, Message):
+        await deliver_card(query.message, engine, trip, zone, block, card_markup(trip, block is None))
 
 
 @router.callback_query(F.data.startswith(DOC_PREFIX))
@@ -651,14 +650,6 @@ async def _save_party(
         "Данные заменены. QR и PIN пропуска прежние.\n" + card_text(trip, zone, None),
         card_markup(trip, True),
     )
-
-
-async def _described(engine: Engine, trip, zone, block: str | None) -> str:
-    text = card_text(trip, zone, block)
-    note = await asyncio.to_thread(queue_note, engine, trip)
-    if note:
-        return f"{text}\n{note}"
-    return text
 
 
 async def _download(message: Message) -> bytes | None:

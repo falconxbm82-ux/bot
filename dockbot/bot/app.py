@@ -6,7 +6,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from aiogram import Bot, Dispatcher
-from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 from aiogram.types import TelegramObject
 from sqlalchemy.engine import Engine
 
@@ -15,9 +15,11 @@ from dockbot.bot.desk import router as desk_router
 from dockbot.bot.driver import router as driver_router
 from dockbot.bot.fallback import router as fallback_router
 from dockbot.bot.mine import router as mine_router
+from dockbot.bot.reports import router as reports_router
 from dockbot.bot.roles import router as roles_router
 from dockbot.bot.staff import router as staff_router
 from dockbot.bot.wizard import router as wizard_router
+from dockbot.bot.window import current_window
 from dockbot.bot.yard import router as yard_router
 from dockbot.config import ConfigError, Settings
 from dockbot.scheduler import shutdown_scheduler, start_scheduler
@@ -40,8 +42,10 @@ class EngineMiddleware:
 
 
 def build_dispatcher(engine: Engine) -> Dispatcher:
-    dispatcher = Dispatcher(storage=MemoryStorage())
+    dispatcher = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
     dispatcher.update.middleware(EngineMiddleware(engine))
+    dispatcher.callback_query.outer_middleware(current_window)
+    dispatcher.include_router(reports_router)
     dispatcher.include_router(roles_router)
     dispatcher.include_router(driver_router)
     dispatcher.include_router(staff_router)

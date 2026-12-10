@@ -9,6 +9,7 @@ from datetime import date
 
 from aiogram import F, Router
 from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -46,8 +47,9 @@ from dockbot.booking import (
     window_phrase,
 )
 from dockbot.documents import DocumentError, discard_document, read_document, save_document
+from dockbot.bot.booking_card import deliver_card
 from dockbot.bot.driver import BOOK, driver_menu
-from dockbot.bot.keyboard import hide_keyboard
+from dockbot.bot.window import render
 from dockbot.bot.ui import (
     CONFIRM,
     DATE_PREFIX,
@@ -71,7 +73,6 @@ from dockbot.bot.ui import (
     gates_markup,
     menu_markup,
     pass_done_markup,
-    reply,
     slots_markup,
     summary_markup,
 )
@@ -132,7 +133,7 @@ async def pick_cargo_first(query: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
     if code == "other" and data.get("vehicle") != "light":
         await state.set_state(BookFlow.cargo_note)
-        await reply(query, "Напишите тип груза.", cancel_step_markup())
+        await render(query, state, "Напишите тип груза.", cancel_step_markup())
         return
     label = _cargo_label(data, code)
     if label is None:
@@ -149,7 +150,7 @@ async def pick_weight(query: CallbackQuery, state: FSMContext, engine: Engine) -
     vehicle = data.get("vehicle") or "heavy"
     if raw == "other":
         await state.set_state(BookFlow.weight_note)
-        await reply(query, _weight_hint(vehicle), cancel_step_markup())
+        await render(query, state, _weight_hint(vehicle), cancel_step_markup())
         return
     if not raw.isdigit() or not _weight_allowed(int(raw), vehicle):
         await query.answer("Кнопка устарела", show_alert=True)
@@ -166,7 +167,7 @@ async def weight_text(message: Message, state: FSMContext, engine: Engine) -> No
         data = await state.get_data()
         weight_kg = clean_weight_tons(message.text or "", data.get("vehicle") or "heavy")
     except FieldError as exc:
-        await message.answer(str(exc))
+        await render(message, state, str(exc))
         return
     await state.update_data(weight_kg=weight_kg)
     await _after_weight(message, state, engine)
@@ -182,18 +183,18 @@ async def document_photo(message: Message, state: FSMContext, engine: Engine) ->
     plate = data.get("plate") or ""
     name = data.get("driver_name") or ""
     if not plate or not name:
-        await message.answer("Сначала укажите госномер и ФИО.")
+        await render(message, state, "Сначала укажите госномер и ФИО.")
         return
     try:
         reading = await asyncio.to_thread(read_document, image or b"", plate, name)
         stored = await asyncio.to_thread(save_document, image or b"")
     except DocumentError as exc:
-        await message.answer(str(exc))
+        await render(message, state, str(exc))
         return
     file_id = message.photo[-1].file_id
     if not file_id or not file_id.strip():
         discard_document(stored)
-        await message.answer("Фото пустое. Пришлите снимок документа.")
+        await render(message, state, "Фото пустое. Пришлите снимок документа.")
         return
     previous = data.get("doc_name")
     if previous and previous != stored:
@@ -201,7 +202,6 @@ async def document_photo(message: Message, state: FSMContext, engine: Engine) ->
     await state.update_data(doc_file_id=file_id.strip(), doc_name=stored)
     if reading.confident and reading.verdict == "match":
         await state.update_data(doc_result=reading.verdict)
-        await message.answer("Документ: сходится.")
         await show_summary(message, state, engine)
         return
     if reading.confident and reading.verdict == "mismatch":
@@ -213,14 +213,14 @@ async def document_photo(message: Message, state: FSMContext, engine: Engine) ->
         prompt = "Авточтение недоступно. Сверьте госномер и ФИО с записью."
     else:
         prompt = "Текст на фото разобран не до конца. Сверьте госномер и ФИО с записью."
-    await message.answer(prompt, reply_markup=document_markup())
+    await render(message, state, prompt, reply_markup=document_markup())
 
 
 @router.message(BookFlow.document)
 async def document_missing(message: Message, state: FSMContext) -> None:
     if await _aborted_text(message, state):
         return
-    await message.answer(
+    await render(message, state,
         "Нужно фото документа: путевой лист или водительское удостоверение. Пустой кадр не подойдёт.",
         reply_markup=cancel_step_markup(),
     )
@@ -234,7 +234,7 @@ async def document_choice(query: CallbackQuery, state: FSMContext, engine: Engin
         return
     data = await state.get_data()
     if not data.get("doc_name") or not data.get("doc_file_id"):
-        await reply(query, "Фото пустое. Пришлите снимок документа.", cancel_step_markup())
+        await render(query, state, "Фото пустое. Пришлите снимок документа.", cancel_step_markup())
         await state.set_state(BookFlow.document)
         return
     if verdict == "mismatch":
@@ -248,12 +248,8 @@ async def show_vehicle(
     event: Message | CallbackQuery, state: FSMContext, engine: Engine
 ) -> None:
     del engine
-    data = await state.get_data()
-    if not data.get("keyboard_hidden"):
-        await _hide_reply(event)
-        await state.update_data(keyboard_hidden=True)
     await state.set_state(BookFlow.vehicle)
-    await reply(event, "Вид транспорта.", vehicle_markup())
+    await render(event, state, "Вид транспорта.", vehicle_markup())
 
 
 async def show_cargo_pick(
@@ -267,7 +263,7 @@ async def show_cargo_pick(
     text = "Тип груза. Минуты разгрузки указаны на кнопке."
     if vehicle == "light":
         text = "Тип груза для малотоннажного. Минуты разгрузки указаны на кнопке."
-    await reply(event, text, cargo_markup(minutes, vehicle))
+    await render(event, state, text, cargo_markup(minutes, vehicle))
 
 
 async def show_weight(event: Message | CallbackQuery, state: FSMContext) -> None:
@@ -277,7 +273,7 @@ async def show_weight(event: Message | CallbackQuery, state: FSMContext) -> None
     text = "Вес груза в тоннах."
     if vehicle == "light":
         text = "Вес груза в тоннах. Для малотоннажного не больше 5."
-    await reply(event, text, weight_markup(vehicle))
+    await render(event, state, text, weight_markup(vehicle))
 
 
 async def show_document(
@@ -290,12 +286,12 @@ async def show_document(
     )
     if preface:
         text = f"{preface}\n{text}"
-    await reply(event, text, cancel_step_markup())
+    await render(event, state, text, cancel_step_markup())
 
 
 async def show_places(event: Message | CallbackQuery, state: FSMContext) -> None:
     await state.set_state(BookFlow.places)
-    await reply(event, "Число мест.", cancel_step_markup())
+    await render(event, state, "Число мест.", cancel_step_markup())
 
 
 @router.message(BookFlow.places, F.text)
@@ -305,7 +301,7 @@ async def places_step(message: Message, state: FSMContext, engine: Engine) -> No
     try:
         count = clean_places(message.text or "")
     except FieldError as exc:
-        await message.answer(str(exc))
+        await render(message, state, str(exc))
         return
     await state.update_data(places=count)
     await _after_places(message, state, engine)
@@ -348,7 +344,7 @@ async def pick_date(query: CallbackQuery, state: FSMContext, engine: Engine) -> 
     except ValueError:
         await query.answer()
         return
-    await state.update_data(date=day.isoformat())
+    await state.update_data(date=day.isoformat(), gate_id=None, gate_label=None, clock_label=None, slot_ts=None)
     await show_gates(query, state, engine)
 
 
@@ -360,7 +356,7 @@ async def pick_gate(query: CallbackQuery, state: FSMContext, engine: Engine) -> 
     if not raw.isdigit():
         await query.answer()
         return
-    await state.update_data(gate_id=int(raw))
+    await state.update_data(gate_id=int(raw), gate_label=None, clock_label=None, slot_ts=None)
     await show_slots(query, state, engine)
 
 
@@ -374,9 +370,12 @@ async def pick_slot(query: CallbackQuery, state: FSMContext, engine: Engine) -> 
         return
     await state.update_data(slot_ts=int(raw))
     data = await state.get_data()
-    if await _slot_from_state(engine, data) is None:
+    selected = await _slot_from_state(engine, data)
+    if selected is None:
         await show_slots(query, state, engine, preface="Это окно больше недоступно.")
         return
+    zone = await asyncio.to_thread(load_zone, engine)
+    await state.update_data(gate_label=selected.gate_code, clock_label=f"{selected.start.astimezone(zone):%H:%M}–{selected.end.astimezone(zone):%H:%M}")
     if data.get("mode") == "move":
         await show_summary(query, state, engine)
         return
@@ -390,8 +389,8 @@ async def pick_slot(query: CallbackQuery, state: FSMContext, engine: Engine) -> 
         await show_summary(query, state, engine)
         return
     await state.set_state(BookFlow.plate)
-    await reply(
-        query,
+    await render(
+        query, state,
         "Госномер, например А123ВС178.",
         cancel_step_markup(),
     )
@@ -427,7 +426,7 @@ async def name_step(message: Message, state: FSMContext, engine: Engine) -> None
     try:
         field = clean_driver_name(message.text or "")
     except FieldError as exc:
-        await message.answer(str(exc))
+        await render(message, state, str(exc))
         return
     data = await state.get_data()
     plate = data.get("plate") or ""
@@ -446,7 +445,7 @@ async def name_step(message: Message, state: FSMContext, engine: Engine) -> None
         return
     vehicle = data.get("vehicle") or "heavy"
     await state.set_state(BookFlow.cargo)
-    await message.answer("Тип груза.", reply_markup=cargo_markup(vehicle=vehicle))
+    await render(message, state, "Тип груза.", reply_markup=cargo_markup(vehicle=vehicle))
 
 
 @router.callback_query(BookFlow.cargo, F.data.startswith(CARGO_PREFIX))
@@ -455,7 +454,7 @@ async def cargo_button(query: CallbackQuery, state: FSMContext, engine: Engine) 
     data = await state.get_data()
     if code == "other" and data.get("vehicle") != "light":
         await state.set_state(BookFlow.cargo_note)
-        await reply(query, "Напишите тип груза.", cancel_step_markup())
+        await render(query, state, "Напишите тип груза.", cancel_step_markup())
         return
     label = _cargo_label(data, code)
     if label is None:
@@ -487,7 +486,7 @@ async def cargo_step(message: Message, state: FSMContext) -> None:
     hint = "Выберите тип груза кнопкой."
     if vehicle != "light":
         hint = "Выберите тип груза кнопкой. Другое, если своего варианта нет."
-    await message.answer(hint, reply_markup=cargo_markup(vehicle=vehicle))
+    await render(message, state, hint, reply_markup=cargo_markup(vehicle=vehicle))
 
 
 @router.message(BookFlow.cargo_note, F.text)
@@ -497,7 +496,7 @@ async def cargo_note(message: Message, state: FSMContext, engine: Engine) -> Non
     try:
         field = clean_cargo(message.text or "")
     except FieldError as exc:
-        await message.answer(str(exc))
+        await render(message, state, str(exc))
         return
     await state.update_data(cargo=field.value)
     data = await state.get_data()
@@ -543,12 +542,14 @@ async def edit_details(query: CallbackQuery, state: FSMContext) -> None:
         "cargo": data.get("cargo"),
         "weight_kg": data.get("weight_kg"),
         "places": data.get("places"),
-        "keyboard_hidden": data.get("keyboard_hidden"),
+        "window_id": data.get("window_id"),
+        "clock_label": data.get("clock_label"),
+        "gate_label": data.get("gate_label"),
     }
     await state.set_data(kept)
     await state.set_state(BookFlow.plate)
-    await reply(
-        query,
+    await render(
+        query, state,
         "Госномер, например А123ВС178. Дата и слот сохранены.",
         cancel_step_markup(),
     )
@@ -557,11 +558,15 @@ async def edit_details(query: CallbackQuery, state: FSMContext) -> None:
 @router.callback_query(StateFilter(BookFlow.summary, MoveFlow.summary), F.data == RESTART)
 async def restart(query: CallbackQuery, state: FSMContext, engine: Engine) -> None:
     data = await state.get_data()
-    kept = {"mode": data.get("mode", "create")}
+    discard_document(data.get("doc_name"))
+    kept = {"mode": data.get("mode", "create"), "window_id": data.get("window_id")}
     if kept["mode"] == "move":
         kept["booking_id"] = data.get("booking_id")
     await state.set_data(kept)
-    await show_dates(query, state, engine)
+    if kept["mode"] == "move":
+        await show_dates(query, state, engine)
+    else:
+        await show_vehicle(query, state, engine)
 
 
 @router.callback_query(
@@ -585,18 +590,18 @@ async def confirm(query: CallbackQuery, state: FSMContext, engine: Engine) -> No
             return
         if moving and not data.get("booking_id"):
             await state.clear()
-            await reply(query, "Сводка устарела. Начните заново.", driver_menu())
+            await render(query, state, "Сводка устарела. Начните заново.", driver_menu())
             return
         if not moving and not all(
             data.get(key)
             for key in ("plate", "make", "driver_name", "cargo", "weight_kg", "places")
         ):
             await state.clear()
-            await reply(query, "Сводка устарела. Начните заново.", driver_menu())
+            await render(query, state, "Сводка устарела. Начните заново.", driver_menu())
             return
         if not moving and data.get("doc_result") != "match":
             if data.get("doc_result") == "mismatch":
-                await reply(query, _MISMATCH_TEXT)
+                await render(query, state, _MISMATCH_TEXT)
                 return
             await show_document(query, state)
             return
@@ -636,16 +641,22 @@ async def confirm(query: CallbackQuery, state: FSMContext, engine: Engine) -> No
         except BookingError as exc:
             if str(exc) == DAY_TAKEN:
                 await state.set_state(BookFlow.plate)
-                await reply(
-                    query,
+                await render(
+                    query, state,
                     f"{exc}\nГосномер, например А123ВС178. Дата и слот сохранены.",
                     cancel_step_markup(),
                 )
                 return
-            await reply(query, str(exc))
+            await render(query, state, str(exc))
             return
         await state.clear()
         zone = await asyncio.to_thread(load_zone, engine)
+        # Состояние уже очищено: повторное нажатие не создаст вторую заявку.
+        if isinstance(query.message, Message):
+            try:
+                await query.message.edit_text(f"Заявка № {trip.id} сохранена.")
+            except TelegramBadRequest:
+                log.info("Confirmation window unavailable for booking %s", trip.id)
         await _send_pass(
             query,
             trip.pass_token,
@@ -653,18 +664,10 @@ async def confirm(query: CallbackQuery, state: FSMContext, engine: Engine) -> No
             trip.id,
             preface="Бронь перенесена." if moving else None,
         )
+        if isinstance(query.message, Message):
+            await deliver_card(query.message, engine, trip, zone, None, pass_done_markup(trip.id))
     finally:
         _busy.discard(ids)
-
-
-async def _hide_reply(event: Message | CallbackQuery) -> None:
-    text = "Дальше шаги записи идут кнопками в сообщении."
-    if isinstance(event, Message):
-        await event.answer(text, reply_markup=hide_keyboard())
-        return
-    message = event.message
-    if message is not None and hasattr(message, "answer"):
-        await message.answer(text, reply_markup=hide_keyboard())
 
 
 async def show_dates(
@@ -675,9 +678,6 @@ async def show_dates(
 ) -> None:
     data = await state.get_data()
     moving = data.get("mode") == "move"
-    if not data.get("keyboard_hidden"):
-        await _hide_reply(event)
-        await state.update_data(keyboard_hidden=True)
     ignore = int(data["booking_id"]) if moving and data.get("booking_id") else None
     try:
         cargo, vehicle, weight = await _party(engine, data)
@@ -691,7 +691,7 @@ async def show_dates(
         )
     except SiteNotConfigured as exc:
         await state.clear()
-        await reply(event, str(exc), driver_menu())
+        await render(event, state, str(exc), driver_menu())
         return
     dates = dates[:WIZARD_DAYS]
     await state.set_state(MoveFlow.date if moving else BookFlow.date)
@@ -701,10 +701,10 @@ async def show_dates(
             await _phrase(engine, data),
             preface,
         )
-        await reply(event, text, menu_markup())
+        await render(event, state, text, menu_markup())
         return
     text = prompt_with_phrase("Выберите дату.", await _phrase(engine, data), preface)
-    await reply(event, text, dates_markup(dates))
+    await render(event, state, text, dates_markup(dates))
 
 
 async def show_gates(
@@ -730,13 +730,13 @@ async def show_gates(
         )
     except SiteNotConfigured as exc:
         await state.clear()
-        await reply(event, str(exc), driver_menu())
+        await render(event, state, str(exc), driver_menu())
         return
     await state.set_state(MoveFlow.gate if moving else BookFlow.gate)
     if not gates:
         await state.set_state(MoveFlow.gate if moving else BookFlow.gate)
-        await reply(
-            event,
+        await render(
+            event, state,
             "Свободных ворот нет. Вернитесь к дате или откройте меню.",
             back_menu_markup(),
         )
@@ -744,7 +744,7 @@ async def show_gates(
     text = "Выберите ворота."
     if preface:
         text = f"{preface}\n{text}"
-    await reply(event, text, gates_markup(gates))
+    await render(event, state, text, gates_markup(gates))
 
 
 async def show_slots(
@@ -762,8 +762,8 @@ async def show_slots(
     moving = data.get("mode") == "move"
     if not choices:
         await state.set_state(MoveFlow.slot if moving else BookFlow.slot)
-        await reply(
-            event,
+        await render(
+            event, state,
             "Свободных слотов нет. Вернитесь к воротам или откройте меню.",
             back_menu_markup(),
         )
@@ -781,7 +781,7 @@ async def show_slots(
                 current = None
     await state.set_state(MoveFlow.slot if moving else BookFlow.slot)
     text = prompt_with_phrase("Выберите время.", await _phrase(engine, data), preface)
-    await reply(event, text, slots_markup(choices, zone, current))
+    await render(event, state, text, slots_markup(choices, zone, current))
 
 
 async def show_summary(
@@ -805,7 +805,7 @@ async def show_summary(
     if moving:
         ids = actor_ids(event)
         if ids is None:
-            await reply(event, "Бронь не найдена.")
+            await render(event, state, "Бронь не найдена.")
             return
         try:
             trip = await asyncio.to_thread(
@@ -813,7 +813,7 @@ async def show_summary(
             )
         except BookingError as exc:
             await state.clear()
-            await reply(event, str(exc), driver_menu())
+            await render(event, state, str(exc), driver_menu())
             return
         plate, make, driver_name, cargo = (
             trip.plate,
@@ -835,8 +835,8 @@ async def show_summary(
         places = data.get("places")
         await state.set_state(BookFlow.summary)
     formula = await _phrase(engine, data)
-    await reply(
-        event,
+    await render(
+        event, state,
         summary_text(
             start=selected.start,
             end=selected.end,
@@ -920,14 +920,14 @@ async def _party_allowed(
     try:
         problem = await asyncio.to_thread(roster_problem, engine, plate, name)
     except FieldError as exc:
-        await message.answer(str(exc))
+        await render(message, state, str(exc))
         return False
     if problem == NAME_MISMATCH:
-        await message.answer(NAME_MISMATCH)
+        await render(message, state, NAME_MISMATCH)
         return False
     if problem:
         await state.set_state(BookFlow.plate)
-        await message.answer(
+        await render(message, state,
             f"{NOT_LISTED}\nГосномер, например А123ВС178.",
             reply_markup=cancel_step_markup(),
         )
@@ -937,7 +937,7 @@ async def _party_allowed(
         taken = await asyncio.to_thread(pair_booked_on, engine, day, plate, name)
         if taken:
             await state.set_state(BookFlow.plate)
-            await message.answer(
+            await render(message, state,
                 f"{DAY_TAKEN}\nГосномер, например А123ВС178. Дата и слот сохранены.",
                 reply_markup=cancel_step_markup(),
             )
@@ -958,7 +958,7 @@ async def _slot_from_state(engine: Engine, data: dict):
 
 
 async def _slot_choices(engine: Engine, data: dict):
-    if "date" not in data or "gate_id" not in data:
+    if not data.get("date") or data.get("gate_id") is None:
         return None
     moving = data.get("mode") == "move"
     ignore = int(data["booking_id"]) if moving and data.get("booking_id") else None
@@ -985,13 +985,13 @@ async def _accept_field(message, state, cleaner, key, nxt, question: str) -> Non
     try:
         field = cleaner(message.text or "")
     except FieldError as exc:
-        await message.answer(str(exc))
+        await render(message, state, str(exc))
         return
     if field.notice:
-        await message.answer(f"{field.notice}: {field.value}")
+        question = f"{field.notice}: {field.value}\n{question}"
     await state.update_data(**{key: field.value})
     await state.set_state(nxt)
-    await message.answer(question, reply_markup=cancel_step_markup())
+    await render(message, state, question, reply_markup=cancel_step_markup())
 
 
 def _plate_field(raw: str):
@@ -1010,7 +1010,7 @@ async def _aborted_text(message: Message, state: FSMContext) -> bool:
         text = "Диалог сброшен. Бронь не изменена."
     else:
         text = "Диалог сброшен. Запись не сохранена."
-    await message.answer(text, reply_markup=driver_menu())
+    await render(message, state, text, reply_markup=driver_menu())
     return True
 
 
@@ -1024,7 +1024,7 @@ async def _reject_document(event: Message | CallbackQuery, state: FSMContext, na
     discard_document(name)
     await state.update_data(doc_file_id=None, doc_name=None, doc_result=None)
     await state.set_state(BookFlow.document)
-    await reply(event, _MISMATCH_TEXT, cancel_step_markup())
+    await render(event, state, _MISMATCH_TEXT, cancel_step_markup())
 
 
 def _doc_label(result: str | None) -> str | None:
